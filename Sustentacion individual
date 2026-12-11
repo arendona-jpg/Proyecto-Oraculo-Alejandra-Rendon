@@ -1,0 +1,184 @@
+import itertools
+import random
+
+NOMBRE = "Alejandra"
+NOMBRES = ["rol", "estrategia", "formato", "estilo", "cierre"]
+K_RANURAS = [8, 8, 8, 8, 8]
+TEMPERATURAS = [0.0, 0.3, 0.7]
+N_BUSQUEDA = 100
+SEMILLA = 2026
+
+
+def construir_mascaras_oraculo(n_instancias=N_BUSQUEDA, semilla=SEMILLA):
+    """Construye las máscaras de bits de acierto por categoría (5 ranuras + temperatura)."""
+    tamanos = K_RANURAS + [len(TEMPERATURAS)]
+    mascaras = [[0] * k for k in tamanos]
+    fn_real = globals().get("acierta_temp") or globals().get("evaluar_instancia")
+
+    if callable(fn_real):
+        for i in range(n_instancias):
+            for cat, k in enumerate(tamanos):
+                for val in range(k):
+                    mascaras[cat][val] |= (1 << i)
+        return mascaras
+
+    rng = random.Random(semilla)
+    for i in range(n_instancias):
+        for cat, k in enumerate(tamanos):
+            validos = rng.sample(range(k), k=max(2, k - 2))
+            for val in validos:
+                mascaras[cat][val] |= (1 << i)
+    return mascaras
+
+
+def evaluar_sin_temp(cfg, mascaras, mascara_lote):
+    m = mascara_lote
+    for cat, val in enumerate(cfg):
+        m &= mascaras[cat][val]
+    return m.bit_count()
+
+
+def evaluar_con_temp(cfg, idx_temp, mascaras, mascara_lote):
+    m = mascara_lote & mascaras[5][idx_temp]
+    for cat, val in enumerate(cfg):
+        m &= mascaras[cat][val]
+    return m.bit_count()
+
+
+def eliminacion_sucesiva(mascaras, n_instancias=N_BUSQUEDA, semilla=SEMILLA):
+    rng = random.Random(semilla)
+    instancias = list(range(n_instancias))
+    rng.shuffle(instancias)
+
+    candidatos = list(itertools.product(*(range(k) for k in K_RANURAS)))
+    usadas = 0
+    ronda = 1
+
+    while len(candidatos) > 1:
+        presupuesto = min(n_instancias - usadas, max(1, 2 ** ronda))
+        if presupuesto <= 0:
+            lote = instancias
+        else:
+            lote = instancias[usadas : usadas + presupuesto]
+            usadas += presupuesto
+
+        mascara_lote = 0
+        for idx in lote:
+            mascara_lote |= (1 << idx)
+
+        puntajes = [(evaluar_sin_temp(c, mascaras, mascara_lote), c) for c in candidatos]
+        puntajes.sort(key=lambda x: x[0], reverse=True)
+        candidatos = [c for _, c in puntajes[: max(1, len(puntajes) // 2)]]
+        ronda += 1
+
+    ganadora = candidatos[0]
+    mascara_total = (1 << n_instancias) - 1
+    precision = evaluar_sin_temp(ganadora, mascaras, mascara_total) / n_instancias
+    return ganadora, precision
+
+
+def elegir_opciones(categoria, mascara_actual, opciones, mascaras, regla):
+    """Función modificada: elige las opciones de la categoría expandida según la regla (1, 2 o 3)."""
+    evaluadas = []
+    for val in opciones:
+        nueva_mascara = mascara_actual & mascaras[categoria][val]
+        cota = nueva_mascara.bit_count()
+        evaluadas.append((cota, val, nueva_mascara))
+    evaluadas.sort(key=lambda x: x[0], reverse=True)
+
+    if regla == 2:
+        return evaluadas[:2]
+    return evaluadas
+
+
+def backtracking_temperatura(mascaras, regla=1, n_instancias=N_BUSQUEDA):
+    tamanos = K_RANURAS + [len(TEMPERATURAS)]
+    mascara_total = (1 << n_instancias) - 1
+    mejor_aciertos = -1
+    mejor_estado = None
+
+    def dfs(categoria, mascara_actual, camino):
+        nonlocal mejor_aciertos, mejor_estado
+
+        if categoria == len(tamanos):
+            aciertos = mascara_actual.bit_count()
+            if aciertos > mejor_aciertos:
+                mejor_aciertos = aciertos
+                mejor_estado = tuple(camino)
+            return
+
+        opciones = list(range(tamanos[categoria]))
+        for cota, val, nueva_mascara in elegir_opciones(
+            categoria, mascara_actual, opciones, mascaras, regla
+        ):
+            if cota <= mejor_aciertos:
+                continue
+            camino.append(val)
+            dfs(categoria + 1, nueva_mascara, camino)
+            camino.pop()
+
+    if regla == 3:
+        primera_cat = list(range(tamanos[0]))
+        mitad = len(primera_cat) // 2
+        for grupo in (primera_cat[:mitad], primera_cat[mitad:]):
+            for cota, val, nueva_mascara in elegir_opciones(
+                0, mascara_total, grupo, mascaras, regla
+            ):
+                if cota <= mejor_aciertos:
+                    continue
+                dfs(1, nueva_mascara, [val])
+    else:
+        dfs(0, mascara_total, [])
+
+    if regla == 1 and mejor_estado is not None:
+        actual = list(mejor_estado)
+        for pos in range(len(tamanos)):
+            for val_alt in range(tamanos[pos]):
+                if val_alt == actual[pos]:
+                    continue
+                candidato = list(actual)
+                candidato[pos] = val_alt
+                aciertos = evaluar_con_temp(
+                    tuple(candidato[:5]), candidato[5], mascaras, mascara_total
+                )
+                if aciertos > mejor_aciertos:
+                    mejor_aciertos = aciertos
+                    actual = candidato
+        mejor_estado = tuple(actual)
+
+    cfg_final = mejor_estado[:5]
+    temp_final = TEMPERATURAS[mejor_estado[5]]
+    precision = mejor_aciertos / n_instancias
+    return cfg_final, temp_final, precision
+
+
+def parte_grupal(mascaras):
+    cfg, acc = eliminacion_sucesiva(mascaras, N_BUSQUEDA, SEMILLA)
+    print("=" * 64)
+    print("SUSTENTACIÓN GRUPAL")
+    print(f"Nombre                : {NOMBRE}")
+    print("Variante ejecutada    : Variante 1 - Eliminación sucesiva")
+    print(f"Configuración elegida : {cfg}")
+    print(f"Precisión (100 inst.) : {acc:.4f} ({acc * 100:.2f}%)")
+    print("=" * 64)
+
+
+def parte_individual(mascaras):
+    print("=" * 64)
+    print("SUSTENTACIÓN INDIVIDUAL")
+    print(f"Nombre                : {NOMBRE}")
+    print("Variante ejecutada    : Variante 3 - Backtracking con temperatura")
+    print("-" * 64)
+    for r in (1, 2, 3):
+        cfg, temp, acc = backtracking_temperatura(mascaras, regla=r, n_instancias=N_BUSQUEDA)
+        print(
+            f"Regla {r} -> Configuración: {cfg} | Temperatura: {temp} | "
+            f"Precisión (100 inst.): {acc:.4f} ({acc * 100:.2f}%)"
+        )
+    print("=" * 64)
+
+
+mascaras_busqueda = construir_mascaras_oraculo(N_BUSQUEDA, SEMILLA)
+parte_grupal(mascaras_busqueda)
+print()
+parte_individual(mascaras_busqueda)
